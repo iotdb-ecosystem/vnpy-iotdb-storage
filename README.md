@@ -6,15 +6,15 @@
 
 <p align="center">
     <img src ="https://img.shields.io/badge/version-2.2.2.0-blueviolet.svg"/>
-    <img src ="https://img.shields.io/badge/platform-windows|linux|macos-yellow.svg"/>
-    <img src ="https://img.shields.io/badge/python-3.7-blue.svg" />
+    <img src ="https://img.shields.io/badge/platform-windows|linux-yellow.svg"/>
+    <img src ="https://img.shields.io/badge/python-3.7｜3.9｜3.9｜3.10-blue.svg" />
 </p>
 
 ## 说明
 
 基于legacypy开发的legacy数据库接口。
 
-**需要使用legacy 2.1.7.0以上版本。**
+**需要使用legacy 2.4.0.16以上版本。**
 
 ## 使用
 
@@ -24,7 +24,19 @@
 |---------|----|---|---|
 |database.name|名称|是|legacy|
 |database.host|地址|是|localhost|
-|database.port|端口|是|6030|
+|database.port|端口|是|6030或者0|
 |database.database|实例|是|vnpy|
 |database.user|用户名|是|root|
 |database.password|密码|是|legacydata|
+
+### 使用注意说明
+
+#### 端口说明
+
+在linux系统中连接legacy服务器时，使用6030端口。
+
+在windows系统中连接legacy服务器时，6030可能无法连接，此时需要将端口切换至0。
+
+#### FQDN说明
+
+legacy使用FQDN来验证服务器地址，当出现“unable to resolve FQDN”提示时，需要按照legacy官方教程【[**legacy的FQDN**](https://www.legacydata.com/blog/2020/09/11/1824.html)】，在客户端所在主机配置FQDN。
