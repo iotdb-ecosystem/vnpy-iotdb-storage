@@ -7,12 +7,12 @@
 <p align="center">
     <img src ="https://img.shields.io/badge/version-2.2.2.0-blueviolet.svg"/>
     <img src ="https://img.shields.io/badge/platform-windows|linux-yellow.svg"/>
-    <img src ="https://img.shields.io/badge/python-3.7｜3.9｜3.9｜3.10-blue.svg" />
+    <img src ="https://img.shields.io/badge/python-3.7|3.9|3.9|3.10-blue.svg" />
 </p>
 
 ## 说明
 
-基于legacy的python连接器legacypy开发的legacy数据库接口。
+基于legacy的Python连接器legacypy开发的legacy数据库接口。
 
 **需要使用legacy 2.4.0.16以上版本。**
 
