@@ -1,6 +1,6 @@
 # The MIT License (MIT)
 #
-# Copyright (c) 2021 vn.py
+# Copyright (c) 2021-present, Xiaoyou Chen
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,7 @@
 import importlib_metadata
 
 from .legacy_database import legacyDatabase as Database
+
 
 try:
     __version__ = importlib_metadata.version("vnpy_legacy")
