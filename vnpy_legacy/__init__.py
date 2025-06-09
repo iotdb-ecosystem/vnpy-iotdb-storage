@@ -21,12 +21,10 @@
 # SOFTWARE.
 
 
-import importlib_metadata
-
 from .legacy_database import legacyDatabase as Database
 
 
-try:
-    __version__ = importlib_metadata.version("vnpy_legacy")
-except importlib_metadata.PackageNotFoundError:
-    __version__ = "dev"
+__all__ = ["Database"]
+
+
+__version__ = "1.1.0"
