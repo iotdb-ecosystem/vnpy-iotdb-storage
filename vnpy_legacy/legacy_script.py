@@ -1,6 +1,4 @@
-"""
-legacy脚本, 用于在legacy中创建数据库和数据表。
-"""
+"""legacy脚本, 用于在legacy中创建数据库和数据表。"""
 
 # 创建数据库
 CREATE_DATABASE_SCRIPT = """
