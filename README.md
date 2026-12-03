@@ -59,9 +59,6 @@ CI runs exactly that command on both Python versions. The suite is offline:
 `tests/conftest.py` points VeighNa's settings at a temporary directory and pins
 `database.timezone` to `Asia/Shanghai`; the adapter tests replace the session
 pool and `Tablet` with fakes.
-`tests/test_legacy_database.py` covers the legacy legacy adapter kept in
-`vnpy_legacy/`; it stubs the `legacy` driver, so no legacy client is needed.
-
 Not run in CI, because it needs a server:
 `tests/test_iotdb_database.py::test_live_market_data` writes, reads, lists and
 deletes real market data; it is skipped unless `IOTDB_TEST_PORT`,

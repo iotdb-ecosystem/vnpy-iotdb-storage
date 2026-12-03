@@ -56,9 +56,6 @@ python -m pytest -q
 CI 在两种 Python 版本上运行的就是这条命令。测试完全离线：`tests/conftest.py`
 把 VeighNa 的配置指向临时目录，并把 `database.timezone` 固定为 `Asia/Shanghai`；
 适配器测试则用假对象替换会话池和 `Tablet`。
-`tests/test_legacy_database.py` 覆盖 `vnpy_legacy/` 中保留的遗留 legacy 适配器；
-它替换了 `legacy` 驱动，因此不需要 legacy 客户端。
-
 以下测试需要真实服务端，因此不在 CI 中运行：
 `tests/test_iotdb_database.py::test_live_market_data` 会写入、读取、列出并删除真实
 行情数据；只有设置了 `IOTDB_TEST_PORT`、`IOTDB_TEST_USER` 和

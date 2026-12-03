@@ -33,10 +33,9 @@ test = [
 keywords = ["quant", "quantitative", "investment", "trading", "algotrading"]
 
 [project.urls]
-"Homepage" = "https://www.vnpy.com"
+"Homepage" = "https://github.com/iotdb-ecosystem/vnpy-iotdb-storage"
 "Documentation" = "https://www.vnpy.com/docs"
-"Changes" = "https://github.com/vnpy/vnpy_legacy/blob/master/CHANGELOG.md"
-"Source" = "https://github.com/vnpy/vnpy_legacy/"
+"Source" = "https://github.com/iotdb-ecosystem/vnpy-iotdb-storage"
 "Forum" = "https://www.vnpy.com/forum"
 
 [build-system]
