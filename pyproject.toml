@@ -23,6 +23,13 @@ requires-python = ">=3.10"
 dependencies = [
     "apache-iotdb>=2.0.4,<3.0"
 ]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "vnpy>=4.0"
+]
+
 keywords = ["quant", "quantitative", "investment", "trading", "algotrading"]
 
 [project.urls]

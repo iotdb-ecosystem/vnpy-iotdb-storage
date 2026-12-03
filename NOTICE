@@ -1,0 +1,10 @@
+VeighNa IoTDB Storage
+
+This product is derived from the vn.py project, VN.PY
+(https://github.com/vnpy/vnpy), copyright (c) 2021-present, Xiaoyou Chen,
+licensed under the MIT License.
+
+vnpy_legacy/ comes from that project's legacy storage add-on; vnpy_iotdb/,
+the IoTDB adapter, is new work in this repository.
+
+The upstream MIT license text is reproduced verbatim in licenses/MIT.txt.
