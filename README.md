@@ -56,8 +56,9 @@ python -m pytest -q
 ```
 
 CI runs exactly that command on both Python versions. The suite is offline:
-`tests/conftest.py` points VeighNa's settings at a temporary directory, and
-the adapter tests replace the session pool and `Tablet` with fakes.
+`tests/conftest.py` points VeighNa's settings at a temporary directory and pins
+`database.timezone` to `Asia/Shanghai`; the adapter tests replace the session
+pool and `Tablet` with fakes.
 `tests/test_legacy_database.py` covers the legacy legacy adapter kept in
 `vnpy_legacy/`; it stubs the `legacy` driver, so no legacy client is needed.
 

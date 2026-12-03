@@ -23,6 +23,10 @@ from vnpy.trader.setting import SETTINGS  # noqa: E402
 SETTINGS["log.file"] = False
 SETTINGS["log.console"] = False
 
+# vnpy.trader.database 导入时按 database.timezone 计算 DB_TZ，默认取运行机器的本地时区。
+# 固定为 Asia/Shanghai，避免测试结果依赖 CI 运行环境（CI 一般使用 UTC）。
+SETTINGS["database.timezone"] = "Asia/Shanghai"
+
 
 def pytest_unconfigure(config: pytest.Config) -> None:
     os.chdir(ORIGINAL_CWD)
