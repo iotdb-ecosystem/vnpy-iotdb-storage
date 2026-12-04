@@ -3,8 +3,8 @@
 English | [中文](README_ZH.md)
 
 A VeighNa (vn.py) database adapter that keeps bar and tick history in Apache
-IoTDB, using the Tree data model over the native RPC interface of the
-`apache-iotdb` Python client.
+IoTDB over the native RPC interface of the `apache-iotdb` Python client. Select
+the Tree or Table data model with `database.iotdb.model`.
 
 [![CI](https://github.com/iotdb-ecosystem/vnpy-iotdb-storage/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iotdb-ecosystem/vnpy-iotdb-storage/actions/workflows/ci.yml)
 
@@ -16,6 +16,8 @@ IoTDB, using the Tree data model over the native RPC interface of the
   `<database>.bars.s<symbol>.s<exchange>.s<interval>` for bars and
   `<database>.ticks.s<symbol>.s<exchange>` for ticks. Identifier components
   are base32-encoded into path-safe segments and decoded again for overviews.
+- In Table mode, stores bars and ticks in relational tables with symbol,
+  exchange and interval tags, typed fields, and timestamp-based queries.
 - Loads bars and ticks with inclusive time bounds and derives overviews (count
   plus start and end time) from the stored timeseries.
 - Counts the points, deletes the device range, and closes the pool on demand.
@@ -24,8 +26,8 @@ IoTDB, using the Tree data model over the native RPC interface of the
 
 | Component | Supported |
 | --- | --- |
-| Apache IoTDB server | 2.0.x, Tree model, `timestamp_precision=ms` |
-| Data model | Tree only; Table-model tables are neither created nor translated |
+| Apache IoTDB server | 2.0.x, Tree or Table model, `timestamp_precision=ms` |
+| Data model | Tree devices or Table-model relational tables |
 | Protocol | Native Thrift RPC on port `6667` |
 | Python | 3.10 and 3.12 (both run in CI) |
 | VeighNa | 4.x `vnpy.trader.database` interface |
@@ -74,7 +76,8 @@ directory, or the Trader UI). Restart Trader after editing them.
 | `database.name` | Adapter module name | `iotdb` |
 | `database.host` | IoTDB RPC host | `127.0.0.1` |
 | `database.port` | IoTDB RPC port | `6667` |
-| `database.database` | Tree database, `name` or `root.name` | `vnpy` |
+| `database.database` | Tree path (`name` or `root.name`) or Table database name | `vnpy` |
+| `database.iotdb.model` | Data model: `tree` (default) or `table` | `tree` |
 | `database.user` | IoTDB user | `root` |
 | `database.password` | IoTDB password | `root` |
 | `database.timezone` | Timezone for naive datetimes | `Asia/Shanghai` |
@@ -86,6 +89,7 @@ directory, or the Trader UI). Restart Trader after editing them.
   "database.host": "127.0.0.1",
   "database.port": 6667,
   "database.database": "vnpy",
+  "database.iotdb.model": "tree",
   "database.user": "root",
   "database.password": "root",
   "database.timezone": "Asia/Shanghai"

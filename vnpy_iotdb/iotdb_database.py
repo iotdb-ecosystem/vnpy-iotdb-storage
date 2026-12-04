@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from iotdb.Session import Session
 from iotdb.SessionPool import PoolConfig, SessionPool
 from iotdb.utils.IoTDBConstants import TSDataType
-from iotdb.utils.Tablet import Tablet
+from iotdb.utils.Tablet import ColumnType, Tablet
 from iotdb.utils.exception import StatementExecutionException
 
 from vnpy.trader.constant import Exchange, Interval
@@ -66,6 +66,9 @@ TICK_VALUE_MEASUREMENTS: tuple[str, ...] = (
 )
 TICK_MEASUREMENTS: tuple[str, ...] = ("name", *TICK_VALUE_MEASUREMENTS, "localtime")
 _DOUBLE: TSDataType = TSDataType.DOUBLE
+_STRING: TSDataType = TSDataType.STRING
+_INT64: TSDataType = TSDataType.INT64
+_TIMESTAMP: TSDataType = TSDataType.TIMESTAMP
 _SEGMENT_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _EPOCH: datetime = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -79,7 +82,15 @@ class IoTDBDatabase(BaseDatabase):
         self.user: str = str(SETTINGS["database.user"])
         self.password: str = str(SETTINGS["database.password"])
         self.timezone: str = str(SETTINGS["database.timezone"])
-        self.database: str = _database_path(str(SETTINGS["database.database"]))
+        self.model: str = str(SETTINGS.get("database.iotdb.model", "tree")).lower()
+        if self.model not in {"tree", "table"}:
+            raise ValueError("database.iotdb.model must be tree or table")
+        database_name: str = str(SETTINGS["database.database"])
+        self.database: str = (
+            _database_path(database_name)
+            if self.model == "tree"
+            else _table_database_name(database_name)
+        )
         pool_size: int = int(SETTINGS.get("database.iotdb.pool_size", 5))
         wait_timeout: int = int(SETTINGS.get("database.iotdb.wait_timeout_ms", 30000))
         self.query_timeout: int = int(SETTINGS.get("database.iotdb.query_timeout_ms", 30000))
@@ -93,18 +104,39 @@ class IoTDBDatabase(BaseDatabase):
             connection_timeout_in_ms=wait_timeout,
         )
         self.pool: SessionPool = SessionPool(config, pool_size, wait_timeout)
-        self.pool.sql_dialect = "tree"
+        self.pool.sql_dialect = self.model
 
         try:
-            with self._session() as session:
-                try:
-                    session.execute_non_query_statement(f"CREATE DATABASE {self.database}")
-                except StatementExecutionException as exc:
-                    if not str(exc).startswith("501:"):
-                        raise
+            if self.model == "table":
+                self._create_table_database()
+                self.pool.database = self.database
+                with self._session() as session:
+                    session.execute_non_query_statement(_create_table_sql("bars"))
+                    session.execute_non_query_statement(_create_table_sql("ticks"))
+            else:
+                with self._session() as session:
+                    try:
+                        session.execute_non_query_statement(
+                            f"CREATE DATABASE {self.database}"
+                        )
+                    except StatementExecutionException as exc:
+                        if not str(exc).startswith("501:"):
+                            raise
         except Exception:
             self.pool.close()
             raise
+
+    def _create_table_database(self) -> None:
+        session: Session = self.pool.get_session()
+        try:
+            try:
+                session.execute_non_query_statement(f"CREATE DATABASE {self.database}")
+            except StatementExecutionException as exc:
+                if not str(exc).startswith("501:"):
+                    raise
+        finally:
+            session.close()
+            self.pool.put_back(session)
 
     @contextmanager
     def _session(self) -> Iterator[Session]:
@@ -125,23 +157,47 @@ class IoTDBDatabase(BaseDatabase):
         first: BarData = bars[0]
         interval: Interval = _required_interval(first.interval)
         _validate_bar_batch(bars, first, interval)
-        device: str = self._bar_device(first.symbol, first.exchange, interval)
-        types: list[TSDataType] = [_DOUBLE] * len(BAR_MEASUREMENTS)
+        device: str = "bars" if self.model == "table" else self._bar_device(
+            first.symbol, first.exchange, interval
+        )
+        types: list[TSDataType] = (
+            [_STRING, _STRING, _STRING, *([_DOUBLE] * len(BAR_MEASUREMENTS))]
+            if self.model == "table"
+            else [_DOUBLE] * len(BAR_MEASUREMENTS)
+        )
+        column_names: list[str] = (
+            ["symbol", "exchange", "interval", *BAR_MEASUREMENTS]
+            if self.model == "table"
+            else list(BAR_MEASUREMENTS)
+        )
+        column_types: list[ColumnType] | None = (
+            [ColumnType.TAG] * 3 + [ColumnType.FIELD] * len(BAR_MEASUREMENTS)
+            if self.model == "table"
+            else None
+        )
 
         with self._session() as session:
             for batch in _chunks(bars, 1000):
-                values: list[list[object]] = [
-                    [float(getattr(bar, name)) for name in BAR_MEASUREMENTS]
-                    for bar in batch
-                ]
+                values: list[list[object]] = []
+                for bar in batch:
+                    row: list[object] = [
+                        float(getattr(bar, name)) for name in BAR_MEASUREMENTS
+                    ]
+                    if self.model == "table":
+                        row[:0] = [bar.symbol, bar.exchange.value, interval.value]
+                    values.append(row)
                 tablet: Tablet = Tablet(
                     device,
-                    list(BAR_MEASUREMENTS),
+                    column_names,
                     types,
                     values,
                     [_datetime_to_milliseconds(bar.datetime, self.timezone) for bar in batch],
+                    column_types,
                 )
-                session.insert_tablet(tablet)
+                if self.model == "table":
+                    session.insert_relational_tablet(tablet)
+                else:
+                    session.insert_tablet(tablet)
         return True
 
     def save_tick_data(self, ticks: list[TickData], stream: bool = False) -> bool:
@@ -150,12 +206,26 @@ class IoTDBDatabase(BaseDatabase):
 
         first: TickData = ticks[0]
         _validate_tick_batch(ticks, first)
-        device: str = self._tick_device(first.symbol, first.exchange)
-        types: list[TSDataType] = [
-            TSDataType.STRING,
-            *([_DOUBLE] * len(TICK_VALUE_MEASUREMENTS)),
-            TSDataType.INT64,
-        ]
+        device: str = "ticks" if self.model == "table" else self._tick_device(
+            first.symbol, first.exchange
+        )
+        types: list[TSDataType] = (
+            [_STRING, _STRING, _STRING, *([_DOUBLE] * len(TICK_VALUE_MEASUREMENTS)),
+             _TIMESTAMP]
+            if self.model == "table"
+            else [_STRING, *([_DOUBLE] * len(TICK_VALUE_MEASUREMENTS)), _INT64]
+        )
+        column_names: list[str] = (
+            ["symbol", "exchange", *TICK_MEASUREMENTS]
+            if self.model == "table"
+            else list(TICK_MEASUREMENTS)
+        )
+        column_types: list[ColumnType] | None = (
+            [ColumnType.TAG, ColumnType.TAG]
+            + [ColumnType.FIELD] * len(TICK_MEASUREMENTS)
+            if self.model == "table"
+            else None
+        )
 
         with self._session() as session:
             for batch in _chunks(ticks, 1000):
@@ -164,7 +234,8 @@ class IoTDBDatabase(BaseDatabase):
                 for tick in batch:
                     localtime: datetime = tick.localtime or tick.datetime
                     values.append(
-                        [
+                        ([tick.symbol, tick.exchange.value] if self.model == "table" else [])
+                        + [
                             tick.name,
                             *[float(getattr(tick, name)) for name in TICK_VALUE_MEASUREMENTS],
                             _datetime_to_milliseconds(localtime, self.timezone),
@@ -174,12 +245,16 @@ class IoTDBDatabase(BaseDatabase):
 
                 tablet: Tablet = Tablet(
                     device,
-                    list(TICK_MEASUREMENTS),
+                    column_names,
                     types,
                     values,
                     timestamps,
+                    column_types,
                 )
-                session.insert_tablet(tablet)
+                if self.model == "table":
+                    session.insert_relational_tablet(tablet)
+                else:
+                    session.insert_tablet(tablet)
         return True
 
     def load_bar_data(
@@ -190,13 +265,20 @@ class IoTDBDatabase(BaseDatabase):
         start: datetime,
         end: datetime,
     ) -> list[BarData]:
-        device: str = self._bar_device(symbol, exchange, interval)
-        sql: str = _select_sql(
-            BAR_MEASUREMENTS,
-            device,
-            start,
-            end,
-            self.timezone,
+        device: str = "bars" if self.model == "table" else self._bar_device(
+            symbol, exchange, interval
+        )
+        sql: str = (
+            _select_table_sql(
+                BAR_MEASUREMENTS,
+                device,
+                _bar_tag_filter(symbol, exchange, interval),
+                start,
+                end,
+                self.timezone,
+            )
+            if self.model == "table"
+            else _select_sql(BAR_MEASUREMENTS, device, start, end, self.timezone)
         )
         bars: list[BarData] = []
 
@@ -225,8 +307,21 @@ class IoTDBDatabase(BaseDatabase):
         start: datetime,
         end: datetime,
     ) -> list[TickData]:
-        device: str = self._tick_device(symbol, exchange)
-        sql: str = _select_sql(TICK_MEASUREMENTS, device, start, end, self.timezone)
+        device: str = "ticks" if self.model == "table" else self._tick_device(
+            symbol, exchange
+        )
+        sql: str = (
+            _select_table_sql(
+                TICK_MEASUREMENTS,
+                device,
+                _tick_tag_filter(symbol, exchange),
+                start,
+                end,
+                self.timezone,
+            )
+            if self.model == "table"
+            else _select_sql(TICK_MEASUREMENTS, device, start, end, self.timezone)
+        )
         ticks: list[TickData] = []
 
         with self._session() as session:
@@ -251,6 +346,10 @@ class IoTDBDatabase(BaseDatabase):
         return ticks
 
     def delete_bar_data(self, symbol: str, exchange: Exchange, interval: Interval) -> int:
+        if self.model == "table":
+            return self._delete_table_rows(
+                "bars", "open_price", _bar_tag_filter(symbol, exchange, interval)
+            )
         device: str = self._bar_device(symbol, exchange, interval)
         with self._session() as session:
             count: int = self._count_device_rows(session, device, "open_price")
@@ -261,6 +360,10 @@ class IoTDBDatabase(BaseDatabase):
         return count
 
     def delete_tick_data(self, symbol: str, exchange: Exchange) -> int:
+        if self.model == "table":
+            return self._delete_table_rows(
+                "ticks", "last_price", _tick_tag_filter(symbol, exchange)
+            )
         device: str = self._tick_device(symbol, exchange)
         with self._session() as session:
             count: int = self._count_device_rows(session, device, "last_price")
@@ -271,6 +374,8 @@ class IoTDBDatabase(BaseDatabase):
         return count
 
     def get_bar_overview(self) -> list[BarOverview]:
+        if self.model == "table":
+            return self._get_table_bar_overview()
         with self._session() as session:
             devices: set[str] = self._list_devices(session, "bars")
             overviews: list[BarOverview] = []
@@ -295,6 +400,8 @@ class IoTDBDatabase(BaseDatabase):
         return overviews
 
     def get_tick_overview(self) -> list[TickOverview]:
+        if self.model == "table":
+            return self._get_table_tick_overview()
         with self._session() as session:
             devices: set[str] = self._list_devices(session, "ticks")
             overviews: list[TickOverview] = []
@@ -315,6 +422,71 @@ class IoTDBDatabase(BaseDatabase):
                         count=count,
                     )
                 )
+        return overviews
+
+    def _delete_table_rows(self, table: str, measurement: str, filters: str) -> int:
+        with self._session() as session:
+            rows: list[tuple[object, list[object]]] = _query_rows(
+                session,
+                f"SELECT COUNT({measurement}) FROM {table} WHERE {filters}",
+                self.query_timeout,
+            )
+            count: int = _as_int(rows[0][1][0]) if rows and rows[0][1] else 0
+            if count:
+                session.execute_non_query_statement(
+                    f"DELETE FROM {table} WHERE {filters}"
+                )
+        return count
+
+    def _get_table_bar_overview(self) -> list[BarOverview]:
+        sql: str = (
+            "SELECT symbol, exchange, interval, COUNT(open_price), MIN(time), MAX(time) "
+            "FROM bars GROUP BY symbol, exchange, interval"
+        )
+        overviews: list[BarOverview] = []
+        with self._session() as session:
+            rows: list[tuple[object, list[object]]] = _query_rows(
+                session, sql, self.query_timeout
+            )
+        for _timestamp, values in rows:
+            count: int = _as_int(values[3])
+            if count == 0 or values[4] is None or values[5] is None:
+                continue
+            overviews.append(
+                BarOverview(
+                    symbol=_as_string(values[0]),
+                    exchange=Exchange(_as_string(values[1])),
+                    interval=Interval(_as_string(values[2])),
+                    start=_row_datetime(values[4], self.timezone),
+                    end=_row_datetime(values[5], self.timezone),
+                    count=count,
+                )
+            )
+        return overviews
+
+    def _get_table_tick_overview(self) -> list[TickOverview]:
+        sql: str = (
+            "SELECT symbol, exchange, COUNT(last_price), MIN(time), MAX(time) "
+            "FROM ticks GROUP BY symbol, exchange"
+        )
+        overviews: list[TickOverview] = []
+        with self._session() as session:
+            rows: list[tuple[object, list[object]]] = _query_rows(
+                session, sql, self.query_timeout
+            )
+        for _timestamp, values in rows:
+            count: int = _as_int(values[2])
+            if count == 0 or values[3] is None or values[4] is None:
+                continue
+            overviews.append(
+                TickOverview(
+                    symbol=_as_string(values[0]),
+                    exchange=Exchange(_as_string(values[1])),
+                    start=_row_datetime(values[3], self.timezone),
+                    end=_row_datetime(values[4], self.timezone),
+                    count=count,
+                )
+            )
         return overviews
 
     def _bar_device(self, symbol: str, exchange: Exchange, interval: Interval) -> str:
@@ -402,6 +574,57 @@ def _database_path(database: str) -> str:
     return value
 
 
+def _table_database_name(database: str) -> str:
+    if not _SEGMENT_PATTERN.fullmatch(database):
+        raise ValueError("database.database must be a valid table database name")
+    return database
+
+
+def _create_table_sql(table: str) -> str:
+    if table == "bars":
+        columns: list[str] = [
+            "symbol STRING TAG",
+            "exchange STRING TAG",
+            "interval STRING TAG",
+            *[f"{name} DOUBLE FIELD" for name in BAR_MEASUREMENTS],
+        ]
+    elif table == "ticks":
+        columns = [
+            "symbol STRING TAG",
+            "exchange STRING TAG",
+            "name STRING FIELD",
+            *[f"{name} DOUBLE FIELD" for name in TICK_VALUE_MEASUREMENTS],
+            "localtime TIMESTAMP FIELD",
+        ]
+    else:
+        raise ValueError("Unsupported table name")
+    return f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(columns)})"
+
+
+def _sql_string(value: str) -> str:
+    escaped: str = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _bar_tag_filter(symbol: str, exchange: Exchange, interval: Interval) -> str:
+    return " AND ".join(
+        (
+            f"symbol = {_sql_string(symbol)}",
+            f"exchange = {_sql_string(exchange.value)}",
+            f"interval = {_sql_string(interval.value)}",
+        )
+    )
+
+
+def _tick_tag_filter(symbol: str, exchange: Exchange) -> str:
+    return " AND ".join(
+        (
+            f"symbol = {_sql_string(symbol)}",
+            f"exchange = {_sql_string(exchange.value)}",
+        )
+    )
+
+
 def _encode_component(value: str) -> str:
     encoded: str = base64.b32encode(value.encode("utf-8")).decode("ascii").rstrip("=")
     return f"s{encoded}"
@@ -474,6 +697,23 @@ def _select_sql(
     end_ms: int = _datetime_to_milliseconds(end, timezone_name)
     columns: str = ", ".join(measurements)
     return f"SELECT {columns} FROM {device} WHERE time >= {start_ms} AND time <= {end_ms}"
+
+
+def _select_table_sql(
+    measurements: Sequence[str],
+    table: str,
+    tag_filter: str,
+    start: datetime,
+    end: datetime,
+    timezone_name: str,
+) -> str:
+    start_ms: int = _datetime_to_milliseconds(start, timezone_name)
+    end_ms: int = _datetime_to_milliseconds(end, timezone_name)
+    columns: str = ", ".join(measurements)
+    return (
+        f"SELECT {columns} FROM {table} WHERE {tag_filter} "
+        f"AND time >= {start_ms} AND time <= {end_ms}"
+    )
 
 
 def _query_rows(

@@ -13,6 +13,7 @@ from vnpy.trader.object import BarData, TickData
 
 from vnpy_iotdb import iotdb_database as iotdb_db
 from vnpy_iotdb.iotdb_database import IoTDBDatabase
+from iotdb.utils.Tablet import ColumnType
 
 
 @pytest.mark.skipif(not os.getenv('IOTDB_TEST_PORT'), reason='requires an isolated Tree RPC endpoint')
@@ -80,6 +81,7 @@ class _Session:
         self.statements: list[str] = []
         self.queries: list[str] = []
         self.tablets: list[_FakeTablet] = []
+        self.relational_tablets: list[_FakeTablet] = []
         self.query_handler: Any = lambda _sql: []
         self.results: list[_DataSet] = []
 
@@ -95,6 +97,9 @@ class _Session:
 
     def insert_tablet(self, tablet: _FakeTablet) -> None:
         self.tablets.append(tablet)
+
+    def insert_relational_tablet(self, tablet: _FakeTablet) -> None:
+        self.relational_tablets.append(tablet)
 
 
 class _Pool:
@@ -122,12 +127,14 @@ class _FakeTablet:
         types: list[object],
         values: list[list[object]],
         timestamps: list[int],
+        column_types: list[ColumnType] | None = None,
     ) -> None:
         self.device = device
         self.measurements = measurements
         self.types = types
         self.values = values
         self.timestamps = timestamps
+        self.column_types = column_types
 
 
 @pytest.fixture
@@ -141,6 +148,7 @@ def database(monkeypatch: pytest.MonkeyPatch) -> IoTDBDatabase:
     db.timezone = "Asia/Shanghai"
     db.database = "root.vnpy_test"
     db.query_timeout = 1234
+    db.model = "tree"
     db.pool = _Pool()
     return db
 
@@ -263,3 +271,100 @@ def test_delete_counts_then_removes_all_timestamps(database: IoTDBDatabase) -> N
         "DELETE FROM " + database._tick_device("au-main", Exchange.SHFE) + ".** "
         "WHERE time >= -9223372036854775807"
     ]
+
+
+def test_table_schema_and_relational_tablets(database: IoTDBDatabase) -> None:
+    database.model = "table"
+    bar: BarData = _bar()
+    tick: TickData = _tick()
+
+    assert iotdb_db._table_database_name("market") == "market"
+    with pytest.raises(ValueError, match="table database name"):
+        iotdb_db._table_database_name("root.market")
+    assert iotdb_db._create_table_sql("bars").startswith(
+        "CREATE TABLE IF NOT EXISTS bars (symbol STRING TAG, exchange STRING TAG, "
+        "interval STRING TAG, volume DOUBLE FIELD"
+    )
+    assert "localtime TIMESTAMP FIELD" in iotdb_db._create_table_sql("ticks")
+
+    assert database.save_bar_data([bar]) is True
+    assert database.save_tick_data([tick]) is True
+
+    bar_tablet: _FakeTablet = database.pool.session.relational_tablets[0]
+    assert bar_tablet.device == "bars"
+    assert bar_tablet.column_types[:3] == [ColumnType.TAG] * 3
+    assert bar_tablet.column_types[3:] == [ColumnType.FIELD] * len(
+        iotdb_db.BAR_MEASUREMENTS
+    )
+    assert bar_tablet.values[0][:3] == ["rb-main", "SHFE", "1m"]
+    assert bar_tablet.values[0][3:] == [12.0, 1.5, 3.0, 100.0, 110.0, 90.0, 105.0]
+
+    tick_tablet: _FakeTablet = database.pool.session.relational_tablets[1]
+    assert tick_tablet.device == "ticks"
+    assert tick_tablet.column_types[:2] == [ColumnType.TAG] * 2
+    assert tick_tablet.values[0][:3] == ["au-main", "SHFE", "黄金"]
+    assert tick_tablet.types[-1] == iotdb_db._TIMESTAMP
+
+
+def test_table_load_filters_rows_and_delete_is_scoped(database: IoTDBDatabase) -> None:
+    database.model = "table"
+    stored_datetime: datetime = datetime(2024, 1, 15, 10, 0, tzinfo=DB_TZ)
+    database.pool.session.query_handler = lambda sql: (
+        [_Row(1705284000000, [12.0, 1.5, 3.0, 100.0, 110.0, 90.0, 105.0])]
+        if sql.startswith("SELECT volume")
+        else [_Row(0, [2])]
+    )
+    start: datetime = datetime(2024, 1, 1, tzinfo=DB_TZ)
+    end: datetime = datetime(2024, 2, 1, tzinfo=DB_TZ)
+
+    bars: list[BarData] = database.load_bar_data(
+        "rb-main", Exchange.SHFE, Interval.MINUTE, start, end
+    )
+    count: int = database.delete_tick_data("au-main", Exchange.SHFE)
+
+    assert len(bars) == 1
+    assert bars[0].datetime == stored_datetime
+    assert bars[0].close_price == 105.0
+    assert count == 2
+    assert database.pool.session.queries[0] == (
+        "SELECT volume, turnover, open_interest, open_price, high_price, low_price, "
+        "close_price FROM bars WHERE symbol = 'rb-main' AND exchange = 'SHFE' "
+        "AND interval = '1m' AND time >= 1704038400000 AND time <= 1706716800000"
+    )
+    assert database.pool.session.queries[1] == (
+        "SELECT COUNT(last_price) FROM ticks WHERE symbol = 'au-main' "
+        "AND exchange = 'SHFE'"
+    )
+    assert database.pool.session.statements == [
+        "DELETE FROM ticks WHERE symbol = 'au-main' AND exchange = 'SHFE'"
+    ]
+
+
+def test_table_overviews_group_by_tags_and_time(database: IoTDBDatabase) -> None:
+    database.model = "table"
+    start_ms: int = 1705284000000
+    end_ms: int = 1705284060000
+
+    def query(sql: str) -> list[_Row]:
+        if sql.startswith("SELECT symbol, exchange, interval"):
+            return [_Row(0, ["rb-main", "SHFE", "1m", 2, start_ms, end_ms])]
+        if sql.startswith("SELECT symbol, exchange, COUNT(last_price)"):
+            return [_Row(0, ["au-main", "SHFE", 3, start_ms, end_ms])]
+        return []
+
+    database.pool.session.query_handler = query
+    bars = database.get_bar_overview()
+    ticks = database.get_tick_overview()
+
+    assert len(bars) == 1
+    assert bars[0].symbol == "rb-main"
+    assert bars[0].interval == Interval.MINUTE
+    assert bars[0].count == 2
+    assert bars[0].start == datetime.fromtimestamp(
+        start_ms / 1000, timezone.utc
+    ).astimezone(DB_TZ)
+    assert len(ticks) == 1
+    assert ticks[0].symbol == "au-main"
+    assert ticks[0].count == 3
+    assert "GROUP BY symbol, exchange, interval" in database.pool.session.queries[0]
+    assert "GROUP BY symbol, exchange" in database.pool.session.queries[1]
